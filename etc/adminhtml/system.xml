@@ -3,22 +3,45 @@
         xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Config:etc/system_file.xsd">
     <system>
         <section id="admin">
-            <group id="password_policy" translate="label" type="text" sortOrder="10" showInDefault="1" showInWebsite="1"
-                   showInStore="1">
+            <group id="password_policy" translate="label" type="text" sortOrder="10" showInDefault="1">
                 <label>Password Policy</label>
-                <field id="inactive_user_whitelist" translate="label" type="multiselect" sortOrder="10" showInDefault="1"
-                       showInWebsite="1"
-                       showInStore="1">
+                <field id="disable_inactive_users" translate="label comment" type="select" sortOrder="10"
+                       showInDefault="1">
+                    <label>Disable Inactive Admin Users</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>A daily cron job disables admin users that have not logged in for the number of days below. Users that never logged in count from their creation date. The last active admin user is never disabled.</comment>
+                </field>
+                <field id="inactive_users_report_only" translate="label comment" type="select" sortOrder="20"
+                       showInDefault="1">
+                    <label>Report Only</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>Only log the admin users that would be disabled, without disabling them.</comment>
+                    <depends>
+                        <field id="disable_inactive_users">1</field>
+                    </depends>
+                </field>
+                <field id="inactive_days" translate="label" type="text" sortOrder="30" showInDefault="1">
+                    <label>Days Without Login Before Disabling</label>
+                    <validate>required-entry validate-digits validate-greater-than-zero</validate>
+                    <depends>
+                        <field id="disable_inactive_users">1</field>
+                    </depends>
+                </field>
+                <field id="inactive_user_whitelist" translate="label comment" type="multiselect" sortOrder="40"
+                       showInDefault="1">
                     <label>Inactive Admin Users Whitelist</label>
                     <source_model>Vendic\AdminPasswordPolicy\Model\Config\Source\AdminUsers</source_model>
                     <can_be_empty>1</can_be_empty>
-                    <comment>Please choose inactive admin users to avoid disabling by cron (if inactive > 90 days)</comment>
+                    <comment>These admin users are never disabled for inactivity.</comment>
+                    <depends>
+                        <field id="disable_inactive_users">1</field>
+                    </depends>
                 </field>
-                <field id="forbidden_words" type="text" translate="label" sortOrder="20" showInDefault="1" showInWebsite="1"
-                       showInStore="1">
+                <field id="forbidden_words" translate="label comment" type="text" sortOrder="50" showInDefault="1">
                     <label>Forbidden Words</label>
                     <frontend_model>Vendic\AdminPasswordPolicy\Block\Adminhtml\System\Config\Form\Field\ForbiddenWords</frontend_model>
                     <backend_model>Magento\Config\Model\Config\Backend\Serialized\ArraySerialized</backend_model>
+                    <comment>Admin passwords may not contain these words (case insensitive).</comment>
                 </field>
             </group>
         </section>

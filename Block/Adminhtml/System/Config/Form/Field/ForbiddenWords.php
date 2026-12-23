@@ -5,11 +5,8 @@
 
 namespace Vendic\AdminPasswordPolicy\Block\Adminhtml\System\Config\Form\Field;
 
-use Exception;
-use Hyva\Checkout\Block\Adminhtml\Element\FieldArray\TypeRenderer;
 use Magento\Backend\Block\Template\Context;
 use Magento\Config\Block\System\Config\Form\Field\FieldArray\AbstractFieldArray;
-use Magento\Framework\Data\Form\Element\AbstractElement;
 use Magento\Framework\Serialize\Serializer\Json;
 use Magento\Framework\View\Element\BlockFactory;
 
@@ -33,7 +30,8 @@ class ForbiddenWords extends AbstractFieldArray
     public function _prepareToRender()
     {
         $this->addColumn('word', [
-            'label' => __('Word')
+            'label' => __('Word'),
+            'class' => 'input-text required-entry',
         ]);
 
         $this->_addAfter = false;

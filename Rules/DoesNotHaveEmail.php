@@ -7,17 +7,15 @@ namespace Vendic\AdminPasswordPolicy\Rules;
 
 use Magento\Framework\Phrase;
 use Magento\User\Model\User;
-use Vendic\AdminPasswordPolicy\Rules\RuleInterface;
 
 class DoesNotHaveEmail implements RuleInterface
 {
-
     public function validate(User $user): ?Phrase
     {
-        $password = strtolower($user->getPassword());
-        $email = strtolower($user->getEmail());
+        $password = mb_strtolower((string)$user->getPassword());
+        $email = mb_strtolower(trim((string)$user->getEmail()));
 
-        if (!str_contains($password, $email)) {
+        if ($email === '' || !str_contains($password, $email)) {
             return null;
         }
 

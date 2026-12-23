@@ -7,17 +7,20 @@ namespace Vendic\AdminPasswordPolicy\Rules;
 
 use Magento\Framework\Phrase;
 use Magento\User\Model\User;
-use Vendic\AdminPasswordPolicy\Rules\RuleInterface;
 
 class DoesNotHaveFirstName implements RuleInterface
 {
+    /**
+     * Shorter values are skipped: they would reject too many passwords, and an empty value would reject all of them.
+     */
+    private const MIN_LENGTH = 3;
 
     public function validate(User $user): ?Phrase
     {
-        $password = strtolower($user->getPassword());
-        $firstName = strtolower($user->getFirstName());
+        $password = mb_strtolower((string)$user->getPassword());
+        $firstName = mb_strtolower(trim((string)$user->getFirstName()));
 
-        if (!str_contains($password, $firstName)) {
+        if (mb_strlen($firstName) < self::MIN_LENGTH || !str_contains($password, $firstName)) {
             return null;
         }
 

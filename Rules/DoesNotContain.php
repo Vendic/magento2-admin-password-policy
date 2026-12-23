@@ -8,7 +8,6 @@ namespace Vendic\AdminPasswordPolicy\Rules;
 use Magento\Framework\Phrase;
 use Magento\User\Model\User;
 use Vendic\AdminPasswordPolicy\Model\Config;
-use Vendic\AdminPasswordPolicy\Rules\RuleInterface;
 
 class DoesNotContain implements RuleInterface
 {
@@ -23,12 +22,12 @@ class DoesNotContain implements RuleInterface
 
     public function validate(User $user): ?Phrase
     {
-        $password = strtolower($user->getPassword());
+        $password = mb_strtolower((string)$user->getPassword());
 
         $forbiddenWords = $this->config->getForbiddenWords();
 
         foreach ($forbiddenWords as $forbiddenWord) {
-            $forbiddenWord = strtolower($forbiddenWord);
+            $forbiddenWord = mb_strtolower($forbiddenWord);
             if (str_contains($password, $forbiddenWord)) {
                 return __("Password is not allowed to contain the following word: '%1'", [$forbiddenWord]);
             }

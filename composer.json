@@ -5,6 +5,11 @@
   "require": {
     "php": "~8.2.0||~8.3.0||~8.4.0",
     "magento/framework": "*",
+    "magento/module-backend": "*",
+    "magento/module-config": "*",
+    "magento/module-cron": "*",
+    "magento/module-integration": "*",
+    "magento/module-store": "*",
     "magento/module-user": "101.2.*"
   },
   "license": [

@@ -4,9 +4,10 @@
     <default>
         <admin>
             <password_policy>
-                <disable_inactive_users>0</disable_inactive_users>
+                <disable_inactive_users>1</disable_inactive_users>
                 <inactive_users_report_only>0</inactive_users_report_only>
                 <inactive_days>90</inactive_days>
+                <disable_never_logged_in_users>0</disable_never_logged_in_users>
                 <forbidden_words>
                     <item1>
                         <word>admin</word>

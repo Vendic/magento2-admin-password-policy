@@ -16,6 +16,7 @@ class Config
     public const XML_PATH_INACTIVE_USERS_ENABLED = 'admin/password_policy/disable_inactive_users';
     public const XML_PATH_INACTIVE_USERS_REPORT_ONLY = 'admin/password_policy/inactive_users_report_only';
     public const XML_PATH_INACTIVE_USERS_DAYS = 'admin/password_policy/inactive_days';
+    public const XML_PATH_INACTIVE_USERS_NEVER_LOGGED_IN = 'admin/password_policy/disable_never_logged_in_users';
     public const XML_PATH_INACTIVE_USERS_WHITELIST = 'admin/password_policy/inactive_user_whitelist';
     public const XML_PATH_FORBIDDEN_WORDS = 'admin/password_policy/forbidden_words';
     public const DEFAULT_INACTIVE_DAYS = 90;
@@ -41,6 +42,14 @@ class Config
         $days = (int)$this->scopeConfig->getValue(self::XML_PATH_INACTIVE_USERS_DAYS);
 
         return $days > 0 ? $days : self::DEFAULT_INACTIVE_DAYS;
+    }
+
+    /**
+     * Whether users that never logged in are disabled too, counting from their creation date.
+     */
+    public function isDisableNeverLoggedInUsersEnabled(): bool
+    {
+        return $this->scopeConfig->isSetFlag(self::XML_PATH_INACTIVE_USERS_NEVER_LOGGED_IN);
     }
 
     /**

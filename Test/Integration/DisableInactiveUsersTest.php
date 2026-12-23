@@ -40,6 +40,7 @@ class DisableInactiveUsersTest extends TestCase
         'enabled' => Config::XML_PATH_INACTIVE_USERS_ENABLED,
         'report_only' => Config::XML_PATH_INACTIVE_USERS_REPORT_ONLY,
         'days' => Config::XML_PATH_INACTIVE_USERS_DAYS,
+        'never_logged_in' => Config::XML_PATH_INACTIVE_USERS_NEVER_LOGGED_IN,
         'whitelist' => Config::XML_PATH_INACTIVE_USERS_WHITELIST,
     ];
 
@@ -102,17 +103,22 @@ class DisableInactiveUsersTest extends TestCase
     }
 
     /**
-     * Read from the module's own config.xml, so config set by another test cannot hide a changed default.
+     * The shipped defaults keep the behaviour of 1.0.x: the job runs, after 90 days, and leaves users that never
+     * logged in alone. Read from the module's own config.xml, so config set by another test cannot hide a changed
+     * default.
      */
-    public function testShippedDefaultIsOff(): void
+    public function testShippedDefaultsMatchTheEarlierBehaviour(): void
     {
         $configFile = $this->objectManager->get(ModuleDirReader::class)
             ->getModuleDir(Dir::MODULE_ETC_DIR, 'Vendic_AdminPasswordPolicy') . '/config.xml';
         $xml = simplexml_load_string((string)file_get_contents($configFile));
         $this->assertNotFalse($xml);
+        $defaults = $xml->default->admin->password_policy;
 
-        $this->assertSame('0', (string)$xml->default->admin->password_policy->disable_inactive_users);
-        $this->assertSame('0', (string)$xml->default->admin->password_policy->inactive_users_report_only);
+        $this->assertSame('1', (string)$defaults->disable_inactive_users);
+        $this->assertSame('0', (string)$defaults->inactive_users_report_only);
+        $this->assertSame('90', (string)$defaults->inactive_days);
+        $this->assertSame('0', (string)$defaults->disable_never_logged_in_users);
     }
 
     public function testDoesNothingWhenDisabled(): void
@@ -145,8 +151,7 @@ class DisableInactiveUsersTest extends TestCase
     {
         $recentlyLoggedIn = $this->createUser(date('Y-m-d H:i:s'));
         $loggedInLongAgo = $this->createUser(self::LONG_AGO, 'logged_in_long_ago');
-        $neverLoggedInCreatedLongAgo = $this->createUser(null, 'created_long_ago', self::LONG_AGO);
-        $neverLoggedInCreatedRecently = $this->createUser(null);
+        $secondLoggedInLongAgo = $this->createUser('2023-02-01 00:00:00', 'second_logged_in_long_ago');
         $whitelisted = $this->createUser(self::LONG_AGO);
         $alreadyInactive = $this->createUser(self::LONG_AGO, null, null, false);
         $this->configure(['whitelist' => $whitelisted . ',']);
@@ -155,15 +160,76 @@ class DisableInactiveUsersTest extends TestCase
 
         $this->assertTrue($this->isActive($recentlyLoggedIn));
         $this->assertFalse($this->isActive($loggedInLongAgo));
-        $this->assertFalse($this->isActive($neverLoggedInCreatedLongAgo));
-        $this->assertTrue($this->isActive($neverLoggedInCreatedRecently));
+        $this->assertFalse($this->isActive($secondLoggedInLongAgo));
         $this->assertTrue($this->isActive($whitelisted));
         $this->assertFalse($this->isActive($alreadyInactive));
 
-        $this->assertEqualsCanonicalizing([$loggedInLongAgo, $neverLoggedInCreatedLongAgo], $this->revokedUserIds);
+        $this->assertEqualsCanonicalizing([$loggedInLongAgo, $secondLoggedInLongAgo], $this->revokedUserIds);
         $this->assertCount(1, $this->logMessages);
         $this->assertStringContainsString('"logged_in_long_ago"', $this->logMessages[0]);
+        $this->assertStringContainsString('"second_logged_in_long_ago"', $this->logMessages[0]);
+    }
+
+    /**
+     * As in 1.0.x, a user without a logdate is never disabled unless the never-logged-in setting is on.
+     */
+    public function testKeepsUsersWhoNeverLoggedInWhenTheSettingIsOff(): void
+    {
+        $loggedInLongAgo = $this->createUser(self::LONG_AGO, 'logged_in_long_ago');
+        $neverLoggedInCreatedLongAgo = $this->createUser(null, 'created_long_ago', self::LONG_AGO);
+        $this->configure(['never_logged_in' => '0']);
+
+        $this->runCron();
+
+        $this->assertFalse($this->isActive($loggedInLongAgo));
+        $this->assertTrue($this->isActive($neverLoggedInCreatedLongAgo));
+        $this->assertSame([$loggedInLongAgo], $this->revokedUserIds);
+        $this->assertCount(1, $this->logMessages);
+        $this->assertStringNotContainsString('created_long_ago', $this->logMessages[0]);
+    }
+
+    public function testDisablesUsersWhoNeverLoggedInByCreationDateWhenTheSettingIsOn(): void
+    {
+        $neverLoggedInCreatedLongAgo = $this->createUser(null, 'created_long_ago', self::LONG_AGO);
+        $neverLoggedInCreatedRecently = $this->createUser(null, 'created_recently');
+        $this->configure(['never_logged_in' => '1']);
+
+        $this->runCron();
+
+        $this->assertFalse($this->isActive($neverLoggedInCreatedLongAgo));
+        $this->assertTrue($this->isActive($neverLoggedInCreatedRecently));
+        $this->assertSame([$neverLoggedInCreatedLongAgo], $this->revokedUserIds);
+        $this->assertCount(1, $this->logMessages);
         $this->assertStringContainsString('"created_long_ago"', $this->logMessages[0]);
+        $this->assertStringNotContainsString('created_recently', $this->logMessages[0]);
+    }
+
+    /**
+     * Report-only lists the same users a real run would disable.
+     *
+     * @dataProvider neverLoggedInSettingProvider
+     */
+    #[DataProvider('neverLoggedInSettingProvider')]
+    public function testReportOnlyFollowsTheNeverLoggedInSetting(string $setting, bool $listed): void
+    {
+        $neverLoggedInCreatedLongAgo = $this->createUser(null, 'created_long_ago', self::LONG_AGO);
+        $this->createUser(self::LONG_AGO, 'logged_in_long_ago');
+        $this->configure(['report_only' => '1', 'never_logged_in' => $setting]);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($neverLoggedInCreatedLongAgo));
+        $this->assertCount(1, $this->logMessages);
+        $this->assertStringContainsString('"logged_in_long_ago"', $this->logMessages[0]);
+        $this->assertSame($listed, str_contains($this->logMessages[0], '"created_long_ago"'));
+    }
+
+    public static function neverLoggedInSettingProvider(): array
+    {
+        return [
+            'off' => ['0', false],
+            'on' => ['1', true],
+        ];
     }
 
     public function testRevokesTheAdminTokensOfDisabledUsers(): void
@@ -260,6 +326,45 @@ class DisableInactiveUsersTest extends TestCase
         $this->assertFalse($this->isActive($older));
         $this->assertSame(1, $this->countActiveUsers());
         $this->assertStringContainsString('"most_recent_admin"', implode("\n", $this->logMessages));
+    }
+
+    /**
+     * With the setting off, an administrator that never logged in is not a candidate, so it is the administrator
+     * that stays and the guard keeps nobody else. With the setting on, both are candidates and the guard keeps the
+     * most recently active one by COALESCE(logdate, created).
+     *
+     * @dataProvider neverLoggedInAdministratorProvider
+     */
+    #[DataProvider('neverLoggedInAdministratorProvider')]
+    public function testTheGuardFollowsTheNeverLoggedInSetting(
+        string $setting,
+        bool $loggedInStays,
+        bool $neverLoggedInStays
+    ): void {
+        $this->deactivateExistingUsers();
+        $loggedIn = $this->createUser('2023-06-01 00:00:00', 'logged_in_admin');
+        $this->assignRole($loggedIn, BootstrapConfig::ADMIN_ROLE_ID);
+        $neverLoggedIn = $this->createUser(null, 'never_logged_in_admin', self::LONG_AGO);
+        $this->assignRole($neverLoggedIn, BootstrapConfig::ADMIN_ROLE_ID);
+        $this->configure(['never_logged_in' => $setting]);
+
+        $this->runCron();
+
+        $this->assertSame($loggedInStays, $this->isActive($loggedIn));
+        $this->assertSame($neverLoggedInStays, $this->isActive($neverLoggedIn));
+        $this->assertSame(1, $this->countActiveUsers());
+        $this->assertSame(
+            $setting === '1',
+            $this->getLogEntriesContaining('the last member of the protected group') !== []
+        );
+    }
+
+    public static function neverLoggedInAdministratorProvider(): array
+    {
+        return [
+            'off' => ['0', false, true],
+            'on' => ['1', true, false],
+        ];
     }
 
     /**
@@ -382,13 +487,25 @@ class DisableInactiveUsersTest extends TestCase
     }
 
     /**
-     * Sets all four settings, so a test never depends on what an earlier test left behind.
+     * Sets all five settings, so a test never depends on what an earlier test left behind.
      *
-     * @param array{enabled?: string, report_only?: string, days?: string, whitelist?: string} $values
+     * @param array{
+     *     enabled?: string,
+     *     report_only?: string,
+     *     days?: string,
+     *     never_logged_in?: string,
+     *     whitelist?: string
+     * } $values
      */
     private function configure(array $values): void
     {
-        $values += ['enabled' => '1', 'report_only' => '0', 'days' => '90', 'whitelist' => ''];
+        $values += [
+            'enabled' => '1',
+            'report_only' => '0',
+            'days' => '90',
+            'never_logged_in' => '0',
+            'whitelist' => '',
+        ];
         foreach (self::CONFIG_PATHS as $key => $path) {
             $this->config->setValue($path, $values[$key], ScopeConfigInterface::SCOPE_TYPE_DEFAULT);
         }

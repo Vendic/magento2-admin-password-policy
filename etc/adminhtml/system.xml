@@ -9,7 +9,7 @@
                        showInDefault="1">
                     <label>Disable Inactive Admin Users</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>A daily cron job disables admin users that have not logged in for the number of days below. Users that never logged in count from their creation date. The last active admin user is never disabled.</comment>
+                    <comment>A daily cron job disables admin users that have not logged in for the number of days below. Users that never logged in are only disabled when the setting below is on. The last active admin user is never disabled.</comment>
                 </field>
                 <field id="inactive_users_report_only" translate="label comment" type="select" sortOrder="20"
                        showInDefault="1">
@@ -23,6 +23,15 @@
                 <field id="inactive_days" translate="label" type="text" sortOrder="30" showInDefault="1">
                     <label>Days Without Login Before Disabling</label>
                     <validate>required-entry validate-digits validate-greater-than-zero</validate>
+                    <depends>
+                        <field id="disable_inactive_users">1</field>
+                    </depends>
+                </field>
+                <field id="disable_never_logged_in_users" translate="label comment" type="select" sortOrder="35"
+                       showInDefault="1">
+                    <label>Also Disable Users Who Never Logged In</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>Also disable admin users that never logged in. Their inactivity counts from the date the account was created.</comment>
                     <depends>
                         <field id="disable_inactive_users">1</field>
                     </depends>

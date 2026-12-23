@@ -18,9 +18,9 @@ use Throwable;
 use Vendic\AdminPasswordPolicy\Model\Config;
 
 /**
- * Disables active admin users that have not logged in (or, if they never did, were not created) within the
- * configured number of days. Off by default; see the Password Policy settings under Stores > Configuration >
- * Advanced > Admin.
+ * Disables active admin users that have not logged in within the configured number of days. Users that never logged
+ * in are left alone, unless the never-logged-in setting is on: then they count from their creation date. On by
+ * default, like the job in 1.0.x; see the Password Policy settings under Stores > Configuration > Advanced > Admin.
  */
 class DisableInactiveUsers
 {
@@ -28,6 +28,7 @@ class DisableInactiveUsers
     private const ROLE_TABLE = 'authorization_role';
     private const RULE_TABLE = 'authorization_rule';
     private const FULL_ACCESS_RESOURCE = 'Magento_Backend::all';
+    private const LAST_LOGIN = 'logdate';
     private const LAST_ACTIVITY = 'COALESCE(logdate, created)';
 
     public function __construct(
@@ -49,9 +50,11 @@ class DisableInactiveUsers
         $cutoff = (new DateTime('now', new DateTimeZone('UTC')))
             ->modify(sprintf('-%d days', $days))
             ->format(MagentoDateTime::DATETIME_PHP_FORMAT);
+        // A NULL logdate never matches the cutoff, so without the setting users that never logged in stay active.
+        $inactivity = $this->config->isDisableNeverLoggedInUsersEnabled() ? self::LAST_ACTIVITY : self::LAST_LOGIN;
 
         if ($this->config->isInactiveUsersReportOnly()) {
-            $users = $this->selectUsersToDisable($connection, $cutoff, $days, true);
+            $users = $this->selectUsersToDisable($connection, $inactivity, $cutoff, $days, true);
             if ($users !== []) {
                 $this->logger->info(sprintf(
                     'Admin password policy (report only): would disable admin users inactive for more than %d '
@@ -66,7 +69,7 @@ class DisableInactiveUsers
         $disabled = [];
         $connection->beginTransaction();
         try {
-            $users = $this->selectUsersToDisable($connection, $cutoff, $days, false);
+            $users = $this->selectUsersToDisable($connection, $inactivity, $cutoff, $days, false);
             foreach ($users as $userId => $username) {
                 // Only if the user is still active and inactive, should anything have changed since the selection.
                 $affected = $connection->update(
@@ -75,7 +78,7 @@ class DisableInactiveUsers
                     [
                         'user_id = ?' => $userId,
                         'is_active = ?' => 1,
-                        self::LAST_ACTIVITY . ' <= ?' => $cutoff,
+                        $inactivity . ' <= ?' => $cutoff,
                     ]
                 );
                 if ($affected === 1) {
@@ -112,10 +115,17 @@ class DisableInactiveUsers
      *
      * In report-only mode nothing is locked; otherwise the selected rows stay locked until the transaction ends.
      *
+     * @param AdapterInterface $connection
+     * @param string $inactivity The column or expression compared with the cutoff: the last login, or the last
+     *     login or else the creation date.
+     * @param string $cutoff
+     * @param int $days
+     * @param bool $reportOnly
      * @return array<int, string> Usernames by user ID, least recently active first.
      */
     private function selectUsersToDisable(
         AdapterInterface $connection,
+        string $inactivity,
         string $cutoff,
         int $days,
         bool $reportOnly
@@ -124,7 +134,7 @@ class DisableInactiveUsers
             ->from($this->getTable(self::USER_TABLE), [
                 'user_id',
                 'username',
-                'is_inactive' => new Expression($connection->quoteInto(self::LAST_ACTIVITY . ' <= ?', $cutoff)),
+                'is_inactive' => new Expression($connection->quoteInto($inactivity . ' <= ?', $cutoff)),
             ])
             ->where('is_active = ?', 1)
             ->order(self::LAST_ACTIVITY . ' ASC')
@@ -151,6 +161,7 @@ class DisableInactiveUsers
         $protectedIds = $this->getProtectedUserIds($connection, array_keys($usernames));
         if (array_diff($protectedIds, $candidateIds) === []) {
             // Candidates are ordered least recently active first, so the last protected one is the most recent.
+            // Without the never-logged-in setting every candidate has a logdate, so this is the latest login.
             $protectedCandidateIds = array_values(array_intersect($candidateIds, $protectedIds));
             $keptId = $protectedCandidateIds[count($protectedCandidateIds) - 1];
             $candidateIds = array_values(array_diff($candidateIds, [$keptId]));

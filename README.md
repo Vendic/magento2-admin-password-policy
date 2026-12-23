@@ -42,28 +42,42 @@ Go to **Stores > Configuration > Advanced > Admin > Password Policy** (default s
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Disable Inactive Admin Users | No | Turns on the daily cron job that disables inactive admin users, see below. |
+| Disable Inactive Admin Users | Yes | Runs the daily cron job that disables inactive admin users, see below. |
 | Report Only | No | The cron job only logs which admin users it would disable. |
 | Days Without Login Before Disabling | 90 | How long an admin user may go without logging in. |
+| Also Disable Users Who Never Logged In | No | The cron job also disables admin users that never logged in, counting from the date the account was created. |
 | Inactive Admin Users Whitelist | (none) | Admin users that are never disabled for inactivity, such as integration or emergency accounts. |
 | Forbidden Words | see above | Words an admin password may not contain (case insensitive). |
 
 ## Disabling inactive admin users
 
-When **Disable Inactive Admin Users** is on, the cron job `vendic_disable_inactive_users` runs every day at midnight and disables every active admin user that has not logged in for the configured number of days. A user that never logged in counts from the date it was created. The job:
+The cron job `vendic_disable_inactive_users` runs every day at midnight and disables every active admin user that has not logged in for the configured number of days. It is on by default, as in earlier versions; turn off **Disable Inactive Admin Users** to stop it.
+
+A user that never logged in has no last login date, so by default the job leaves it alone. With **Also Disable Users Who Never Logged In** on, such a user counts from the date it was created and is disabled once that is longer ago than the configured number of days. The job:
 
 - skips the users on the whitelist;
 - never disables the last member of the protected group of admin users, see below;
 - logs the usernames it disables, or in **Report Only** mode the usernames it would disable, to `var/log/system.log`;
 - revokes the admin API tokens of the users it disables, see below.
 
-Turn on **Report Only** first to see who would be disabled.
+Turn on **Report Only** to see who would be disabled, for example before you turn on **Also Disable Users Who Never Logged In** or lower the number of days.
 
-Earlier versions always ran this job, with 90 days and no way to turn it off. It is now off by default: a store that relied on it has to turn it on.
+### Upgrading from 1.0.x
+
+Unless you change the new settings, the cron job behaves as in 1.0.x: it runs every night, disables the admin users that have not logged in for 90 days, except the whitelisted ones, and leaves users that never logged in alone. Nothing needs to be configured after the upgrade. What is new:
+
+- it never disables the last member of the protected group, see below, so it can keep one admin user active that 1.0.x would have disabled;
+- it logs the users it disables;
+- a **Report Only** mode;
+- it can be turned off, and the number of days can be changed;
+- the setting **Also Disable Users Who Never Logged In**, off by default;
+- it revokes the admin API tokens of the users it disables.
 
 ### The protected group
 
 When at least one active user has a role, the job always leaves at least one active admin user with a role. Of the active admin users, it protects the ones whose role has full access (an allow rule on `Magento_Backend::all`), or, when no active user has full access, the ones with any role. When the job would disable every member of this protected group, the most recently active member stays active and a warning is logged. This also holds when other active users remain, such as recent or whitelisted users without a role or with a restricted role. **Report Only** uses the same selection.
+
+Users that never logged in only take part when **Also Disable Users Who Never Logged In** is on. When it is off, a protected user that never logged in is not a candidate and stays active, so the job does not need to keep anyone else; when it is on, "most recently active" means the last login, or the creation date for a user that never logged in.
 
 If no active user has a role, all active users form the protected group, so the job still leaves one account active: the most recently active one. Magento does not let a user without a role sign in, so that account needs a role before it can be used.
 

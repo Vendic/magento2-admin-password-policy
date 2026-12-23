@@ -9,18 +9,23 @@ use Magento\Framework\App\Config\MutableScopeConfigInterface;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Adapter\AdapterInterface;
-use Magento\Framework\ObjectManagerInterface;
 use Magento\Framework\Exception\AuthorizationException;
+use Magento\Framework\Module\Dir;
+use Magento\Framework\Module\Dir\Reader as ModuleDirReader;
+use Magento\Framework\ObjectManagerInterface;
 use Magento\Integration\Api\AdminTokenServiceInterface;
+use Magento\Integration\Api\Exception\UserTokenException;
 use Magento\Integration\Api\UserTokenReaderInterface;
 use Magento\Integration\Api\UserTokenValidatorInterface;
 use Magento\TestFramework\Bootstrap as BootstrapConfig;
 use Magento\TestFramework\Helper\Bootstrap;
 use Magento\User\Model\ResourceModel\User as UserResource;
 use Magento\User\Model\UserFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use Vendic\AdminPasswordPolicy\Cron\DisableInactiveUsers;
 use Vendic\AdminPasswordPolicy\Model\Config;
 
@@ -31,10 +36,22 @@ class DisableInactiveUsersTest extends TestCase
 {
     private const LONG_AGO = '2023-01-01 00:00:00';
 
+    private const CONFIG_PATHS = [
+        'enabled' => Config::XML_PATH_INACTIVE_USERS_ENABLED,
+        'report_only' => Config::XML_PATH_INACTIVE_USERS_REPORT_ONLY,
+        'days' => Config::XML_PATH_INACTIVE_USERS_DAYS,
+        'whitelist' => Config::XML_PATH_INACTIVE_USERS_WHITELIST,
+    ];
+
     private ObjectManagerInterface $objectManager;
     private MutableScopeConfigInterface $config;
     private AdminTokenServiceInterface&Stub $tokenService;
     private LoggerInterface&Stub $logger;
+
+    /**
+     * @var array<string, mixed>
+     */
+    private array $originalConfig = [];
 
     /**
      * @var string[]
@@ -50,6 +67,10 @@ class DisableInactiveUsersTest extends TestCase
     {
         $this->objectManager = Bootstrap::getObjectManager();
         $this->config = $this->objectManager->get(MutableScopeConfigInterface::class);
+        foreach (self::CONFIG_PATHS as $key => $path) {
+            $this->originalConfig[$key] = $this->config->getValue($path);
+        }
+
         $this->tokenService = $this->createStub(AdminTokenServiceInterface::class);
         $this->tokenService->method('revokeAdminAccessToken')->willReturnCallback(function ($userId): bool {
             $this->revokedUserIds[] = (int)$userId;
@@ -68,23 +89,42 @@ class DisableInactiveUsersTest extends TestCase
 
     protected function tearDown(): void
     {
-        $this->setConfig(['enabled' => '0', 'report_only' => '0', 'days' => '90', 'whitelist' => '']);
+        // The database rollback does not undo config set on the shared mutable config.
+        foreach (self::CONFIG_PATHS as $key => $path) {
+            $this->config->setValue($path, $this->originalConfig[$key], ScopeConfigInterface::SCOPE_TYPE_DEFAULT);
+        }
     }
 
-    public function testDisabledByDefault(): void
+    /**
+     * Read from the module's own config.xml, so config set by another test cannot hide a changed default.
+     */
+    public function testShippedDefaultIsOff(): void
+    {
+        $configFile = $this->objectManager->get(ModuleDirReader::class)
+            ->getModuleDir(Dir::MODULE_ETC_DIR, 'Vendic_AdminPasswordPolicy') . '/config.xml';
+        $xml = simplexml_load_string((string)file_get_contents($configFile));
+        $this->assertNotFalse($xml);
+
+        $this->assertSame('0', (string)$xml->default->admin->password_policy->disable_inactive_users);
+        $this->assertSame('0', (string)$xml->default->admin->password_policy->inactive_users_report_only);
+    }
+
+    public function testDoesNothingWhenDisabled(): void
     {
         $userId = $this->createUser(self::LONG_AGO);
+        $this->configure(['enabled' => '0']);
 
         $this->runCron();
 
         $this->assertTrue($this->isActive($userId));
+        $this->assertSame([], $this->revokedUserIds);
         $this->assertSame([], $this->logMessages);
     }
 
     public function testReportOnlyDisablesNobody(): void
     {
         $userId = $this->createUser(self::LONG_AGO, 'report_only_user');
-        $this->setConfig(['enabled' => '1', 'report_only' => '1']);
+        $this->configure(['report_only' => '1']);
 
         $this->runCron();
 
@@ -103,7 +143,7 @@ class DisableInactiveUsersTest extends TestCase
         $neverLoggedInCreatedRecently = $this->createUser(null);
         $whitelisted = $this->createUser(self::LONG_AGO);
         $alreadyInactive = $this->createUser(self::LONG_AGO, null, null, false);
-        $this->setConfig(['enabled' => '1', 'whitelist' => $whitelisted . ',']);
+        $this->configure(['whitelist' => $whitelisted . ',']);
 
         $this->runCron();
 
@@ -123,11 +163,7 @@ class DisableInactiveUsersTest extends TestCase
     public function testRevokesTheAdminTokensOfDisabledUsers(): void
     {
         $userId = $this->createUser(self::LONG_AGO, 'token_user');
-        $userResource = $this->objectManager->get(UserResource::class);
-        $user = $this->objectManager->get(UserFactory::class)->create();
-        $userResource->load($user, $userId);
-        $user->setRoleId(BootstrapConfig::ADMIN_ROLE_ID);
-        $userResource->save($user);
+        $this->assignRole($userId, BootstrapConfig::ADMIN_ROLE_ID);
         $token = $this->objectManager->get(AdminTokenServiceInterface::class)
             ->createAdminAccessToken('token_user', 'Letmein123!');
         // The login sets a recent logdate.
@@ -136,25 +172,69 @@ class DisableInactiveUsersTest extends TestCase
             ['logdate' => self::LONG_AGO],
             ['user_id = ?' => $userId]
         );
-        $this->setConfig(['enabled' => '1']);
+        $tokenReader = $this->objectManager->get(UserTokenReaderInterface::class);
+        $tokenValidator = $this->objectManager->get(UserTokenValidatorInterface::class);
+        // Throws if the token is not usable before the run.
+        $tokenValidator->validate($tokenReader->read($token));
+        $this->configure([]);
 
         $this->objectManager->create(DisableInactiveUsers::class, ['logger' => $this->logger])->execute();
 
         $this->assertFalse($this->isActive($userId));
-        $this->expectException(AuthorizationException::class);
-        $this->objectManager->get(UserTokenValidatorInterface::class)->validate(
-            $this->objectManager->get(UserTokenReaderInterface::class)->read($token)
-        );
+        // JWT tokens are marked as revoked and fail validation; opaque tokens are deleted and can no longer be read.
+        try {
+            $userToken = $tokenReader->read($token);
+        } catch (UserTokenException) {
+            $this->addToAssertionCount(1);
+            return;
+        }
+        try {
+            $tokenValidator->validate($userToken);
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+            return;
+        }
+        $this->fail('The admin token of the disabled user can still be read and validated.');
+    }
+
+    public function testFailedTokenRevocationIsLoggedAndTheNextUserIsStillProcessed(): void
+    {
+        $first = $this->createUser(self::LONG_AGO, 'revocation_fails');
+        $second = $this->createUser('2023-02-01 00:00:00', 'revocation_works');
+        $this->tokenService = $this->createStub(AdminTokenServiceInterface::class);
+        $this->tokenService->method('revokeAdminAccessToken')->willReturnCallback(function ($userId) use ($first) {
+            if ((int)$userId === $first) {
+                throw new RuntimeException('Token storage unavailable');
+            }
+            $this->revokedUserIds[] = (int)$userId;
+            return true;
+        });
+        $this->configure([]);
+
+        $this->runCron();
+
+        $this->assertFalse($this->isActive($first));
+        $this->assertFalse($this->isActive($second));
+        $this->assertSame([$second], $this->revokedUserIds);
+        $warnings = array_values(array_filter(
+            $this->logMessages,
+            static fn (string $message): bool => str_contains($message, 'could not revoke')
+        ));
+        $this->assertCount(1, $warnings);
+        $this->assertStringContainsString('"revocation_fails"', $warnings[0]);
+        $this->assertStringContainsString('Token storage unavailable', $warnings[0]);
     }
 
     public function testConfiguredNumberOfDays(): void
     {
         $tenDaysAgo = $this->createUser(date('Y-m-d H:i:s', strtotime('-10 days')));
-        $this->setConfig(['enabled' => '1', 'days' => '7']);
+        $fiveDaysAgo = $this->createUser(date('Y-m-d H:i:s', strtotime('-5 days')));
+        $this->configure(['days' => '7']);
 
         $this->runCron();
 
         $this->assertFalse($this->isActive($tenDaysAgo));
+        $this->assertTrue($this->isActive($fiveDaysAgo));
     }
 
     public function testKeepsTheLastActiveAdmin(): void
@@ -166,17 +246,94 @@ class DisableInactiveUsersTest extends TestCase
         );
         $mostRecent = $this->createUser('2023-06-01 00:00:00', 'most_recent_admin');
         $older = $this->createUser('2023-03-01 00:00:00');
-        $this->setConfig(['enabled' => '1']);
+        $this->assignRole($mostRecent, BootstrapConfig::ADMIN_ROLE_ID);
+        $this->assignRole($older, BootstrapConfig::ADMIN_ROLE_ID);
+        $this->configure([]);
 
         $this->runCron();
 
         $this->assertTrue($this->isActive($mostRecent));
         $this->assertFalse($this->isActive($older));
-        $activeCount = (int)$this->getConnection()->fetchOne(
-            $this->getConnection()->select()->from($this->getUserTable(), ['COUNT(*)'])->where('is_active = ?', 1)
-        );
-        $this->assertSame(1, $activeCount);
-        $this->assertStringContainsString('most_recent_admin', implode("\n", $this->logMessages));
+        $this->assertSame(1, $this->countActiveUsers());
+        $this->assertStringContainsString('"most_recent_admin"', implode("\n", $this->logMessages));
+    }
+
+    /**
+     * A user without a role cannot sign in, so it does not count as the admin that stays.
+     *
+     * @dataProvider rolelessUserLogdateProvider
+     */
+    #[DataProvider('rolelessUserLogdateProvider')]
+    public function testKeepsTheSoleAdministratorNextToANewerUserWithoutARole(string $rolelessLogdate): void
+    {
+        $this->deactivateExistingUsers();
+        $administrator = $this->createUser(self::LONG_AGO, 'sole_administrator');
+        $this->assignRole($administrator, BootstrapConfig::ADMIN_ROLE_ID);
+        $this->createUser($rolelessLogdate, 'roleless_user');
+        $this->configure([]);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($administrator));
+        $this->assertStringContainsString('"sole_administrator"', implode("\n", $this->logMessages));
+    }
+
+    public static function rolelessUserLogdateProvider(): array
+    {
+        return [
+            'inactive' => ['2023-06-01 00:00:00'],
+            'recent' => [date('Y-m-d H:i:s')],
+        ];
+    }
+
+    public function testKeepsAFullAccessAdministratorNextToARestrictedUser(): void
+    {
+        $this->deactivateExistingUsers();
+        $administrator = $this->createUser(self::LONG_AGO, 'full_access_admin');
+        $this->assignRole($administrator, BootstrapConfig::ADMIN_ROLE_ID);
+        $restricted = $this->createUser('2023-06-01 00:00:00', 'restricted_admin');
+        $this->assignRole($restricted, $this->createRestrictedRole());
+        $this->configure([]);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($administrator));
+        $this->assertFalse($this->isActive($restricted));
+        $this->assertSame(1, $this->countActiveUsers());
+    }
+
+    public function testKeepsAnInactiveAdministratorNextToAWhitelistedRestrictedUser(): void
+    {
+        $this->deactivateExistingUsers();
+        $administrator = $this->createUser(self::LONG_AGO, 'full_access_admin');
+        $this->assignRole($administrator, BootstrapConfig::ADMIN_ROLE_ID);
+        $restricted = $this->createUser(self::LONG_AGO, 'whitelisted_restricted_admin');
+        $this->assignRole($restricted, $this->createRestrictedRole());
+        $this->configure(['whitelist' => (string)$restricted]);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($administrator));
+        $this->assertTrue($this->isActive($restricted));
+        $this->assertSame([], $this->revokedUserIds);
+    }
+
+    public function testReportOnlyKeepsTheSameAdministrator(): void
+    {
+        $this->deactivateExistingUsers();
+        $administrator = $this->createUser(self::LONG_AGO, 'full_access_admin');
+        $this->assignRole($administrator, BootstrapConfig::ADMIN_ROLE_ID);
+        $restricted = $this->createUser('2023-06-01 00:00:00', 'restricted_admin');
+        $this->assignRole($restricted, $this->createRestrictedRole());
+        $this->configure(['report_only' => '1']);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($administrator));
+        $this->assertTrue($this->isActive($restricted));
+        $log = implode("\n", $this->logMessages);
+        $this->assertStringContainsString('would keep admin user "full_access_admin"', $log);
+        $this->assertStringContainsString('would disable admin users inactive for more than 90 days: "restricted_admin"', $log);
     }
 
     private function runCron(): void
@@ -188,18 +345,15 @@ class DisableInactiveUsersTest extends TestCase
     }
 
     /**
+     * Sets all four settings, so a test never depends on what an earlier test left behind.
+     *
      * @param array{enabled?: string, report_only?: string, days?: string, whitelist?: string} $values
      */
-    private function setConfig(array $values): void
+    private function configure(array $values): void
     {
-        $paths = [
-            'enabled' => Config::XML_PATH_INACTIVE_USERS_ENABLED,
-            'report_only' => Config::XML_PATH_INACTIVE_USERS_REPORT_ONLY,
-            'days' => Config::XML_PATH_INACTIVE_USERS_DAYS,
-            'whitelist' => Config::XML_PATH_INACTIVE_USERS_WHITELIST,
-        ];
-        foreach ($values as $key => $value) {
-            $this->config->setValue($paths[$key], $value, ScopeConfigInterface::SCOPE_TYPE_DEFAULT);
+        $values += ['enabled' => '1', 'report_only' => '0', 'days' => '90', 'whitelist' => ''];
+        foreach (self::CONFIG_PATHS as $key => $path) {
+            $this->config->setValue($path, $values[$key], ScopeConfigInterface::SCOPE_TYPE_DEFAULT);
         }
     }
 
@@ -229,6 +383,61 @@ class DisableInactiveUsersTest extends TestCase
         return (int)$user->getId();
     }
 
+    /**
+     * Assigns a role like the user resource model does when a user is saved with a role.
+     */
+    private function assignRole(int $userId, int $roleId): void
+    {
+        $this->getConnection()->insert($this->getTable('authorization_role'), [
+            'parent_id' => $roleId,
+            'tree_level' => 2,
+            'sort_order' => 0,
+            'role_type' => 'U',
+            'user_id' => $userId,
+            'user_type' => '2',
+            'role_name' => 'user_' . $userId,
+        ]);
+    }
+
+    /**
+     * @return int A role that may manage orders but has no full access.
+     */
+    private function createRestrictedRole(): int
+    {
+        $connection = $this->getConnection();
+        $connection->insert($this->getTable('authorization_role'), [
+            'parent_id' => 0,
+            'tree_level' => 1,
+            'sort_order' => 0,
+            'role_type' => 'G',
+            'user_id' => 0,
+            'user_type' => '2',
+            'role_name' => 'restricted_test_role',
+        ]);
+        $roleId = (int)$connection->lastInsertId($this->getTable('authorization_role'));
+        foreach (['Magento_Backend::all' => 'deny', 'Magento_Sales::sales' => 'allow'] as $resource => $permission) {
+            $connection->insert($this->getTable('authorization_rule'), [
+                'role_id' => $roleId,
+                'resource_id' => $resource,
+                'permission' => $permission,
+            ]);
+        }
+
+        return $roleId;
+    }
+
+    private function deactivateExistingUsers(): void
+    {
+        $this->getConnection()->update($this->getUserTable(), ['is_active' => 0]);
+    }
+
+    private function countActiveUsers(): int
+    {
+        return (int)$this->getConnection()->fetchOne(
+            $this->getConnection()->select()->from($this->getUserTable(), ['COUNT(*)'])->where('is_active = ?', 1)
+        );
+    }
+
     private function isActive(int $userId): bool
     {
         return (bool)$this->getConnection()->fetchOne(
@@ -245,6 +454,11 @@ class DisableInactiveUsersTest extends TestCase
 
     private function getUserTable(): string
     {
-        return $this->objectManager->get(ResourceConnection::class)->getTableName('admin_user');
+        return $this->getTable('admin_user');
+    }
+
+    private function getTable(string $name): string
+    {
+        return $this->objectManager->get(ResourceConnection::class)->getTableName($name);
     }
 }

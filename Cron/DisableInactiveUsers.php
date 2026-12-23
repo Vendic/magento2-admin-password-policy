@@ -7,8 +7,10 @@ namespace Vendic\AdminPasswordPolicy\Cron;
 
 use DateTime;
 use DateTimeZone;
+use Magento\Authorization\Model\UserContextInterface;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Magento\Framework\DB\Sql\Expression;
 use Magento\Framework\Stdlib\DateTime as MagentoDateTime;
 use Magento\Integration\Api\AdminTokenServiceInterface;
 use Psr\Log\LoggerInterface;
@@ -23,10 +25,13 @@ use Vendic\AdminPasswordPolicy\Model\Config;
 class DisableInactiveUsers
 {
     private const USER_TABLE = 'admin_user';
+    private const ROLE_TABLE = 'authorization_role';
+    private const RULE_TABLE = 'authorization_rule';
+    private const FULL_ACCESS_RESOURCE = 'Magento_Backend::all';
+    private const LAST_ACTIVITY = 'COALESCE(logdate, created)';
 
     public function __construct(
         private ResourceConnection $resourceConnection,
-        private MagentoDateTime $dateTime,
         private Config $config,
         private AdminTokenServiceInterface $adminTokenService,
         private LoggerInterface $logger
@@ -40,90 +45,187 @@ class DisableInactiveUsers
         }
 
         $connection = $this->resourceConnection->getConnection();
-        $table = $this->resourceConnection->getTableName(self::USER_TABLE);
         $days = $this->config->getInactiveDays();
-        $users = $this->getInactiveUsers($connection, $table, $days);
-        if ($users === []) {
-            return;
-        }
+        $cutoff = (new DateTime('now', new DateTimeZone('UTC')))
+            ->modify(sprintf('-%d days', $days))
+            ->format(MagentoDateTime::DATETIME_PHP_FORMAT);
 
-        $activeCount = (int)$connection->fetchOne(
-            $connection->select()->from($table, ['COUNT(*)'])->where('is_active = ?', 1)
-        );
-        if (count($users) >= $activeCount) {
-            // Never lock everyone out: the most recently active admin stays active.
-            $keptUsername = array_pop($users);
-            $this->logger->warning(sprintf(
-                'Admin password policy: kept admin user "%s" active although it has been inactive for more than '
-                . '%d days, because it is the last active admin user.',
-                $keptUsername,
-                $days
-            ));
-        }
-
-        if ($users === []) {
-            return;
-        }
-
-        $usernames = implode('", "', $users);
         if ($this->config->isInactiveUsersReportOnly()) {
-            $this->logger->info(sprintf(
-                'Admin password policy (report only): would disable admin users inactive for more than %d days: "%s"',
-                $days,
-                $usernames
-            ));
+            $users = $this->selectUsersToDisable($connection, $cutoff, $days, true);
+            if ($users !== []) {
+                $this->logger->info(sprintf(
+                    'Admin password policy (report only): would disable admin users inactive for more than %d '
+                    . 'days: "%s"',
+                    $days,
+                    implode('", "', $users)
+                ));
+            }
             return;
         }
 
-        $userIds = array_keys($users);
-        $connection->update($table, ['is_active' => 0], ['user_id IN (?)' => $userIds]);
-        foreach ($userIds as $userId) {
-            $this->revokeTokens((int)$userId, (string)$users[$userId]);
+        $disabled = [];
+        $connection->beginTransaction();
+        try {
+            $users = $this->selectUsersToDisable($connection, $cutoff, $days, false);
+            foreach ($users as $userId => $username) {
+                // Only if the user is still active and inactive, should anything have changed since the selection.
+                $affected = $connection->update(
+                    $this->getTable(self::USER_TABLE),
+                    ['is_active' => 0],
+                    [
+                        'user_id = ?' => $userId,
+                        'is_active = ?' => 1,
+                        self::LAST_ACTIVITY . ' <= ?' => $cutoff,
+                    ]
+                );
+                if ($affected === 1) {
+                    $disabled[$userId] = $username;
+                }
+            }
+            $connection->commit();
+        } catch (Throwable $exception) {
+            $connection->rollBack();
+            throw $exception;
+        }
+
+        if ($disabled === []) {
+            return;
         }
 
         $this->logger->info(sprintf(
             'Admin password policy: disabled admin users inactive for more than %d days: "%s"',
             $days,
-            $usernames
+            implode('", "', $disabled)
         ));
+        foreach ($disabled as $userId => $username) {
+            $this->revokeTokens((int)$userId, (string)$username);
+        }
     }
 
     /**
+     * Selects the active admin users that have been inactive since the cutoff, except the whitelisted ones and the
+     * last admin user who can still sign in.
+     *
+     * Of the active users, the ones with full access (an administrator role) are protected, or the ones with any
+     * role when no active user has full access. When the run would disable every protected user, the most recently
+     * active one of them stays active.
+     *
+     * In report-only mode nothing is locked; otherwise the selected rows stay locked until the transaction ends.
+     *
      * @return array<int, string> Usernames by user ID, least recently active first.
      */
-    private function getInactiveUsers(AdapterInterface $connection, string $table, int $days): array
-    {
-        $expiredDate = (new DateTime('now', new DateTimeZone('UTC')))->modify(sprintf('-%d days', $days));
-        $lastActivity = 'COALESCE(logdate, created)';
-
+    private function selectUsersToDisable(
+        AdapterInterface $connection,
+        string $cutoff,
+        int $days,
+        bool $reportOnly
+    ): array {
         $select = $connection->select()
-            ->from($table, ['user_id', 'username'])
+            ->from($this->getTable(self::USER_TABLE), [
+                'user_id',
+                'username',
+                'is_inactive' => new Expression($connection->quoteInto(self::LAST_ACTIVITY . ' <= ?', $cutoff)),
+            ])
             ->where('is_active = ?', 1)
-            ->where($lastActivity . ' <= ?', $this->dateTime->formatDate($expiredDate))
-            ->order($lastActivity . ' ASC')
+            ->order(self::LAST_ACTIVITY . ' ASC')
             ->order('user_id ASC');
-
-        $whitelistIds = $this->config->getInactiveUsersWhitelist();
-        if ($whitelistIds !== []) {
-            $select->where('user_id NOT IN (?)', $whitelistIds);
+        if (!$reportOnly) {
+            $select->forUpdate(true);
         }
 
-        return $connection->fetchPairs($select);
+        $usernames = [];
+        $inactiveUserIds = [];
+        foreach ($connection->fetchAll($select) as $row) {
+            $userId = (int)$row['user_id'];
+            $usernames[$userId] = (string)$row['username'];
+            if ((int)$row['is_inactive'] === 1) {
+                $inactiveUserIds[] = $userId;
+            }
+        }
+
+        $candidateIds = array_values(array_diff($inactiveUserIds, $this->config->getInactiveUsersWhitelist()));
+        if ($candidateIds === []) {
+            return [];
+        }
+
+        $protectedIds = $this->getProtectedUserIds($connection, array_keys($usernames));
+        if (array_diff($protectedIds, $candidateIds) === []) {
+            // Candidates are ordered least recently active first, so the last protected one is the most recent.
+            $protectedCandidateIds = array_values(array_intersect($candidateIds, $protectedIds));
+            $keptId = $protectedCandidateIds[count($protectedCandidateIds) - 1];
+            $candidateIds = array_values(array_diff($candidateIds, [$keptId]));
+            $this->logger->warning(sprintf(
+                'Admin password policy%s: %s admin user "%s" active although it has been inactive for more than '
+                . '%d days, because it is the last active admin user who can sign in.',
+                $reportOnly ? ' (report only)' : '',
+                $reportOnly ? 'would keep' : 'kept',
+                $usernames[$keptId],
+                $days
+            ));
+        }
+
+        $users = [];
+        foreach ($candidateIds as $userId) {
+            $users[$userId] = $usernames[$userId];
+        }
+
+        return $users;
     }
 
     /**
-     * Saving the user model revokes its admin tokens; this direct update has to do it itself.
+     * The active users with full access, or with any role when none of them has full access. All active users
+     * when none of them has a role.
+     *
+     * @param AdapterInterface $connection
+     * @param int[] $activeUserIds
+     * @return int[]
+     */
+    private function getProtectedUserIds(AdapterInterface $connection, array $activeUserIds): array
+    {
+        $roleSelect = $connection->select()
+            ->distinct()
+            ->from(['user_role' => $this->getTable(self::ROLE_TABLE)], ['user_id'])
+            ->where('user_role.parent_id > ?', 0)
+            ->where('user_role.user_type = ?', (string)UserContextInterface::USER_TYPE_ADMIN)
+            ->where('user_role.user_id IN (?)', $activeUserIds);
+        $roleUserIds = array_map('intval', $connection->fetchCol($roleSelect));
+
+        $fullAccessSelect = (clone $roleSelect)
+            ->join(
+                ['rule' => $this->getTable(self::RULE_TABLE)],
+                'rule.role_id = user_role.parent_id',
+                []
+            )
+            ->where('rule.resource_id = ?', self::FULL_ACCESS_RESOURCE)
+            ->where('rule.permission = ?', 'allow');
+        $fullAccessUserIds = array_map('intval', $connection->fetchCol($fullAccessSelect));
+
+        if ($fullAccessUserIds !== []) {
+            return $fullAccessUserIds;
+        }
+
+        return $roleUserIds !== [] ? $roleUserIds : $activeUserIds;
+    }
+
+    /**
+     * Saving the user model revokes its admin tokens; the direct update has to do it itself. Best effort: the users
+     * are already disabled, and a failure is logged.
      */
     private function revokeTokens(int $userId, string $username): void
     {
         try {
             $this->adminTokenService->revokeAdminAccessToken($userId);
         } catch (Throwable $exception) {
-            $this->logger->error(sprintf(
+            $this->logger->warning(sprintf(
                 'Admin password policy: could not revoke the admin tokens of disabled admin user "%s": %s',
                 $username,
                 $exception->getMessage()
             ));
         }
+    }
+
+    private function getTable(string $name): string
+    {
+        return $this->resourceConnection->getTableName($name);
     }
 }

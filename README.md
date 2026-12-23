@@ -53,7 +53,7 @@ Go to **Stores > Configuration > Advanced > Admin > Password Policy** (default s
 When **Disable Inactive Admin Users** is on, the cron job `vendic_disable_inactive_users` runs every day at midnight and disables every active admin user that has not logged in for the configured number of days. A user that never logged in counts from the date it was created. The job:
 
 - skips the users on the whitelist;
-- never disables the last active admin user who can sign in, see below;
+- never disables the last member of the protected group of admin users, see below;
 - logs the usernames it disables, or in **Report Only** mode the usernames it would disable, to `var/log/system.log`;
 - revokes the admin API tokens of the users it disables, see below.
 
@@ -61,9 +61,11 @@ Turn on **Report Only** first to see who would be disabled.
 
 Earlier versions always ran this job, with 90 days and no way to turn it off. It is now off by default: a store that relied on it has to turn it on.
 
-### The last admin user who can sign in
+### The protected group
 
-The job always leaves at least one active admin user with a role. Of the active admin users, it protects the ones whose role has full access (an allow rule on `Magento_Backend::all`), or, when no active user has full access, the ones with any role. When the job would disable all of them, the most recently active one stays active and a warning is logged. This also holds when other active users remain, such as recent or whitelisted users without a role or with a restricted role. **Report Only** uses the same selection.
+When at least one active user has a role, the job always leaves at least one active admin user with a role. Of the active admin users, it protects the ones whose role has full access (an allow rule on `Magento_Backend::all`), or, when no active user has full access, the ones with any role. When the job would disable every member of this protected group, the most recently active member stays active and a warning is logged. This also holds when other active users remain, such as recent or whitelisted users without a role or with a restricted role. **Report Only** uses the same selection.
+
+If no active user has a role, all active users form the protected group, so the job still leaves one account active: the most recently active one. Magento does not let a user without a role sign in, so that account needs a role before it can be used.
 
 The guarantee covers the role and the active status only. Other restrictions, such as an expired account or a locked user, can still stop that user from signing in.
 

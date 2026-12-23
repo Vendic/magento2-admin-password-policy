@@ -104,11 +104,11 @@ class DisableInactiveUsers
 
     /**
      * Selects the active admin users that have been inactive since the cutoff, except the whitelisted ones and the
-     * last admin user who can still sign in.
+     * last member of the protected group.
      *
      * Of the active users, the ones with full access (an administrator role) are protected, or the ones with any
-     * role when no active user has full access. When the run would disable every protected user, the most recently
-     * active one of them stays active.
+     * role when no active user has full access, or all of them when none has a role. When the run would disable
+     * every protected user, the most recently active one of them stays active.
      *
      * In report-only mode nothing is locked; otherwise the selected rows stay locked until the transaction ends.
      *
@@ -156,7 +156,7 @@ class DisableInactiveUsers
             $candidateIds = array_values(array_diff($candidateIds, [$keptId]));
             $this->logger->warning(sprintf(
                 'Admin password policy%s: %s admin user "%s" active although it has been inactive for more than '
-                . '%d days, because it is the last active admin user who can sign in.',
+                . '%d days, because it is the last member of the protected group.',
                 $reportOnly ? ' (report only)' : '',
                 $reportOnly ? 'would keep' : 'kept',
                 $usernames[$keptId],

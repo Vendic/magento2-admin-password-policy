@@ -59,6 +59,11 @@ class DisableInactiveUsersTest extends TestCase
     private array $logMessages = [];
 
     /**
+     * @var array<int, array{level: string, message: string}>
+     */
+    private array $logEntries = [];
+
+    /**
      * @var int[]
      */
     private array $revokedUserIds = [];
@@ -78,8 +83,9 @@ class DisableInactiveUsersTest extends TestCase
         });
         $this->logger = $this->createStub(LoggerInterface::class);
         foreach (['info', 'warning', 'error'] as $level) {
-            $this->logger->method($level)->willReturnCallback(function (string $message): void {
+            $this->logger->method($level)->willReturnCallback(function (string $message) use ($level): void {
                 $this->logMessages[] = $message;
+                $this->logEntries[] = ['level' => $level, 'message' => $message];
             });
         }
 
@@ -216,13 +222,11 @@ class DisableInactiveUsersTest extends TestCase
         $this->assertFalse($this->isActive($first));
         $this->assertFalse($this->isActive($second));
         $this->assertSame([$second], $this->revokedUserIds);
-        $warnings = array_values(array_filter(
-            $this->logMessages,
-            static fn (string $message): bool => str_contains($message, 'could not revoke')
-        ));
-        $this->assertCount(1, $warnings);
-        $this->assertStringContainsString('"revocation_fails"', $warnings[0]);
-        $this->assertStringContainsString('Token storage unavailable', $warnings[0]);
+        $failures = $this->getLogEntriesContaining('could not revoke');
+        $this->assertCount(1, $failures);
+        $this->assertSame('warning', $failures[0]['level']);
+        $this->assertStringContainsString('"revocation_fails"', $failures[0]['message']);
+        $this->assertStringContainsString('Token storage unavailable', $failures[0]['message']);
     }
 
     public function testConfiguredNumberOfDays(): void
@@ -286,6 +290,28 @@ class DisableInactiveUsersTest extends TestCase
         ];
     }
 
+    /**
+     * Without any role among the active users, all of them are protected, so one account stays active.
+     */
+    public function testKeepsTheMostRecentUserWhenNoActiveUserHasARole(): void
+    {
+        $this->deactivateExistingUsers();
+        $older = $this->createUser(self::LONG_AGO, 'older_roleless_user');
+        $newer = $this->createUser('2023-06-01 00:00:00', 'newer_roleless_user');
+        $this->configure([]);
+
+        $this->runCron();
+
+        $this->assertTrue($this->isActive($newer));
+        $this->assertFalse($this->isActive($older));
+        $this->assertSame(1, $this->countActiveUsers());
+        $this->assertSame([$older], $this->revokedUserIds);
+        $kept = $this->getLogEntriesContaining('kept admin user "newer_roleless_user"');
+        $this->assertCount(1, $kept);
+        $this->assertSame('warning', $kept[0]['level']);
+        $this->assertStringContainsString('the last member of the protected group', $kept[0]['message']);
+    }
+
     public function testKeepsAFullAccessAdministratorNextToARestrictedUser(): void
     {
         $this->deactivateExistingUsers();
@@ -334,6 +360,17 @@ class DisableInactiveUsersTest extends TestCase
         $log = implode("\n", $this->logMessages);
         $this->assertStringContainsString('would keep admin user "full_access_admin"', $log);
         $this->assertStringContainsString('would disable admin users inactive for more than 90 days: "restricted_admin"', $log);
+    }
+
+    /**
+     * @return array<int, array{level: string, message: string}>
+     */
+    private function getLogEntriesContaining(string $text): array
+    {
+        return array_values(array_filter(
+            $this->logEntries,
+            static fn (array $entry): bool => str_contains($entry['message'], $text)
+        ));
     }
 
     private function runCron(): void

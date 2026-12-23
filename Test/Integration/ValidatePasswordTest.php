@@ -6,8 +6,14 @@
 namespace Vendic\AdminPasswordPolicy\Test\Integration;
 
 use Magento\Framework\App\Config\MutableScopeConfigInterface;
+use Magento\Framework\Config\FileResolverInterface;
+use Magento\Framework\Encryption\Encryptor;
 use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Framework\Message\MessageInterface;
+use Magento\Framework\Module\Dir;
+use Magento\Framework\Module\Dir\Reader as ModuleDirReader;
+use Magento\Framework\ObjectManager\Config\Config as DiConfig;
+use Magento\Framework\ObjectManager\Config\Reader\Dom as DiReader;
 use Magento\Framework\ObjectManagerInterface;
 use Magento\Framework\Validator\DataObject as DataObjectValidator;
 use Magento\Framework\Validator\Exception as ValidatorException;
@@ -20,6 +26,9 @@ use Magento\User\Model\UserValidationRules;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Vendic\AdminPasswordPolicy\Model\Config;
+use Vendic\AdminPasswordPolicy\Plugin\ValidatePassword;
+use Vendic\AdminPasswordPolicy\Test\Integration\Fixture\AreaExtensionRule;
+use Vendic\AdminPasswordPolicy\Test\Integration\Fixture\GlobalExtensionRule;
 
 /**
  * @magentoAppArea adminhtml
@@ -28,6 +37,8 @@ use Vendic\AdminPasswordPolicy\Model\Config;
 class ValidatePasswordTest extends TestCase
 {
     private const VALID_PASSWORD = 'Letmein123!';
+    private const UPPERCASE_MESSAGE = 'Password should contain at least one uppercase letter.';
+    private const LOWERCASE_MESSAGE = 'Password should contain at least one lowercase letter.';
 
     private ObjectManagerInterface $objectManager;
     private UserFactory $userFactory;
@@ -104,6 +115,33 @@ class ValidatePasswordTest extends TestCase
     }
 
     /**
+     * The password meets Magento's own rules (length, letters and digits), so only the policy rejects it.
+     *
+     * @dataProvider singleRuleProvider
+     */
+    #[DataProvider('singleRuleProvider')]
+    public function testSingleBrokenRuleIsReported(string $password, string $expectedMessage): void
+    {
+        $user = $this->userFactory->create()->setData([
+            'username' => 'someUser',
+            'firstname' => 'John',
+            'lastname' => 'Doe',
+            'email' => 'email@example.com',
+            'password' => $password,
+        ]);
+
+        $this->assertSame([$expectedMessage], $this->getSaveErrors($user));
+    }
+
+    public static function singleRuleProvider(): array
+    {
+        return [
+            'no uppercase letter' => ['letmein123!', self::UPPERCASE_MESSAGE],
+            'no lowercase letter' => ['LETMEIN123!', self::LOWERCASE_MESSAGE],
+        ];
+    }
+
+    /**
      * The forgot password flow saves a new reset token on the loaded user. Its password is the stored
      * hash then, which must not be validated against the policy.
      */
@@ -164,9 +202,10 @@ class ValidatePasswordTest extends TestCase
      * At login Magento re-saves the current password to upgrade an outdated hash. A user whose current
      * password predates the policy must still be able to log in.
      */
-    public function testLoginRehashIsNotValidated(): void
+    public function testLoginRehashOfTheCurrentPasswordIsNotValidated(): void
     {
         $userId = $this->createUser();
+        $this->setLegacyPassword($userId, 'letmein123');
 
         $user = $this->loadUser($userId);
         $user->setPassword('letmein123')
@@ -174,6 +213,88 @@ class ValidatePasswordTest extends TestCase
         $this->userResource->save($user);
 
         $this->assertTrue($this->passwordMatches($userId, 'letmein123'));
+    }
+
+    /**
+     * The re-hash flag alone does not make a different password acceptable.
+     */
+    public function testNewPasswordWithTheRehashFlagIsValidated(): void
+    {
+        $userId = $this->createUser();
+        $this->setLegacyPassword($userId, 'letmein123');
+
+        $user = $this->loadUser($userId);
+        $user->setPassword('letmein456')
+            ->setData('force_new_password', true);
+
+        $errors = $this->getSaveErrors($user);
+        $this->assertContains(self::UPPERCASE_MESSAGE, $errors);
+        $this->assertContains('Password should contain at least one special character.', $errors);
+    }
+
+    /**
+     * Magento keeps the validation rules it built for the first save of a user instance. After a password
+     * change and a reload into the same instance, a profile save must not validate the stored hash.
+     */
+    public function testProfileSaveOfAReloadedInstanceIsNotValidated(): void
+    {
+        $userId = $this->createUser();
+        $user = $this->loadUser($userId);
+        $user->setPassword('Another456?');
+        $this->userResource->save($user);
+
+        $this->userResource->load($user, $userId);
+        $this->forbidPartOfStoredHash($userId);
+        $user->setFirstname('Jane');
+        $this->userResource->save($user);
+
+        $this->assertSame('Jane', $this->loadUser($userId)->getFirstname());
+        $this->assertTrue($this->passwordMatches($userId, 'Another456?'));
+    }
+
+    /**
+     * Rules a store adds to the rules argument come on top of the built-in rules. Like any di.xml argument,
+     * an area's rules replace the global ones in that area.
+     *
+     * @dataProvider areaProvider
+     */
+    #[DataProvider('areaProvider')]
+    public function testExtensionRulesComeOnTopOfTheBuiltInRules(string $area, string $extensionMessage): void
+    {
+        $plugin = $this->createPluginFromDiXml(
+            $area,
+            $this->getRulesDiXml('fixture_global', GlobalExtensionRule::class),
+            $this->getRulesDiXml('fixture_area', AreaExtensionRule::class)
+        );
+
+        $this->assertSame(
+            [self::UPPERCASE_MESSAGE, $extensionMessage],
+            $this->getPluginMessages($plugin, 'letmein123!')
+        );
+    }
+
+    public static function areaProvider(): array
+    {
+        return [
+            'global' => ['global', GlobalExtensionRule::MESSAGE],
+            'adminhtml' => ['adminhtml', AreaExtensionRule::MESSAGE],
+        ];
+    }
+
+    public function testExtensionRuleWithTheKeyOfABuiltInRuleReplacesIt(): void
+    {
+        $plugin = $this->createPluginFromDiXml(
+            'global',
+            $this->getRulesDiXml('has_uppercase', GlobalExtensionRule::class),
+            null
+        );
+
+        $this->assertSame([GlobalExtensionRule::MESSAGE], $this->getPluginMessages($plugin, 'letmein123!'));
+        // The other built-in rules still apply.
+        $this->assertSame(
+            [self::LOWERCASE_MESSAGE, GlobalExtensionRule::MESSAGE],
+            $this->getPluginMessages($plugin, 'LETMEIN123!')
+        );
     }
 
     public function testEmptyAndShortNamesDoNotRejectEveryPassword(): void
@@ -207,6 +328,121 @@ class ValidatePasswordTest extends TestCase
             ["Password is not allowed to contain the following word: 'secret'"],
             $this->getPolicyMessages($user)
         );
+    }
+
+    /**
+     * Saves the user and returns the messages of the validation error.
+     *
+     * A failed save leaves the test's database transaction unusable, so call this last.
+     *
+     * @return string[]
+     */
+    private function getSaveErrors(User $user): array
+    {
+        try {
+            $this->userResource->save($user);
+        } catch (ValidatorException $exception) {
+            return array_map(
+                static fn (MessageInterface $message): string => (string)$message->getText(),
+                $exception->getMessages()
+            );
+        }
+        $this->fail('The save should have been rejected.');
+    }
+
+    /**
+     * Stores a password that breaks the policy with an outdated hash version, as for a user created
+     * before the policy was installed.
+     */
+    private function setLegacyPassword(int $userId, string $password): void
+    {
+        $hash = $this->objectManager->get(EncryptorInterface::class)
+            ->getHash($password, true, Encryptor::HASH_VERSION_SHA256);
+        $this->userResource->getConnection()->update(
+            $this->userResource->getMainTable(),
+            ['password' => $hash],
+            ['user_id = ?' => $userId]
+        );
+    }
+
+    /**
+     * Builds the plugin the way Magento would from the module's di.xml plus a store's di.xml files: read with
+     * Magento's own di.xml reader and merged per area like the object manager does (global first, then the area).
+     */
+    private function createPluginFromDiXml(string $area, string $globalDiXml, ?string $areaDiXml): ValidatePassword
+    {
+        $moduleDiXml = (string)file_get_contents(
+            $this->objectManager->get(ModuleDirReader::class)
+                ->getModuleDir(Dir::MODULE_ETC_DIR, 'Vendic_AdminPasswordPolicy') . '/di.xml'
+        );
+        $files = [
+            'global' => ['Vendic_AdminPasswordPolicy/etc/di.xml' => $moduleDiXml, 'Store/etc/di.xml' => $globalDiXml],
+            'adminhtml' => $areaDiXml === null ? [] : ['Store/etc/adminhtml/di.xml' => $areaDiXml],
+        ];
+        $fileResolver = $this->createStub(FileResolverInterface::class);
+        $fileResolver->method('get')->willReturnCallback(
+            static fn (string $filename, string $scope): array => $files[$scope] ?? []
+        );
+        $reader = $this->objectManager->create(DiReader::class, ['fileResolver' => $fileResolver]);
+
+        $diConfig = new DiConfig();
+        $diConfig->extend($reader->read('global'));
+        if ($area !== 'global') {
+            $diConfig->extend($reader->read($area));
+        }
+        $arguments = $diConfig->getArguments(ValidatePassword::class);
+
+        return $this->objectManager->create(ValidatePassword::class, [
+            'defaultRules' => $this->createRules($arguments['defaultRules'] ?? []),
+            'rules' => $this->createRules($arguments['rules'] ?? []),
+        ]);
+    }
+
+    /**
+     * @param array<string, array{instance: string}> $items Object items as Magento's di.xml reader returns them.
+     * @return array<string, object>
+     */
+    private function createRules(array $items): array
+    {
+        return array_map(fn (array $item): object => $this->objectManager->create($item['instance']), $items);
+    }
+
+    private function getRulesDiXml(string $key, string $ruleClass): string
+    {
+        return sprintf(
+            '<?xml version="1.0"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <type name="%s">
+        <arguments>
+            <argument name="rules" xsi:type="array">
+                <item name="%s" xsi:type="object">%s</item>
+            </argument>
+        </arguments>
+    </type>
+</config>',
+            ValidatePassword::class,
+            $key,
+            $ruleClass
+        );
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getPluginMessages(ValidatePassword $plugin, string $password): array
+    {
+        $validator = $this->objectManager->create(DataObjectValidator::class);
+        $plugin->afterAddPasswordRules($this->objectManager->get(UserValidationRules::class), $validator);
+        $validator->isValid($this->userFactory->create()->setData([
+            'username' => 'someUser',
+            'firstname' => 'John',
+            'lastname' => 'Doe',
+            'email' => 'email@example.com',
+            'password' => $password,
+        ]));
+
+        return array_values(array_map('strval', $validator->getMessages()));
     }
 
     /**

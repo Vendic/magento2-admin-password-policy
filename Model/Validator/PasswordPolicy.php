@@ -6,6 +6,7 @@
 namespace Vendic\AdminPasswordPolicy\Model\Validator;
 
 use Laminas\Validator\ValidatorInterface;
+use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\User\Model\User;
 use Vendic\AdminPasswordPolicy\Rules\RuleInterface;
 
@@ -20,9 +21,11 @@ class PasswordPolicy implements ValidatorInterface
     private array $messages = [];
 
     /**
+     * @param EncryptorInterface $encryptor
      * @param RuleInterface[] $rules
      */
     public function __construct(
+        private EncryptorInterface $encryptor,
         private array $rules = []
     ) {
     }
@@ -44,8 +47,14 @@ class PasswordPolicy implements ValidatorInterface
             return true;
         }
 
+        // Magento builds a user's validation rules once and reuses them for later saves of the same
+        // instance, so check here too that this save sets a password, like User::_willSavePassword().
+        if (!$this->willSavePassword($value)) {
+            return true;
+        }
+
         // At login Magento re-saves the current password to upgrade an old hash: not a new password.
-        if ($value->getData('force_new_password')) {
+        if ($value->getData('force_new_password') && $this->isCurrentPassword($value)) {
             return true;
         }
 
@@ -70,5 +79,23 @@ class PasswordPolicy implements ValidatorInterface
     public function getMessages(): array
     {
         return $this->messages;
+    }
+
+    private function willSavePassword(User $user): bool
+    {
+        return $user->isObjectNew() || ($user->hasData('password') && $user->dataHasChangedFor('password'));
+    }
+
+    /**
+     * Whether the password being saved is the one the existing user already has.
+     */
+    private function isCurrentPassword(User $user): bool
+    {
+        $currentHash = (string)$user->getOrigData('password');
+        if ($user->isObjectNew() || $currentHash === '') {
+            return false;
+        }
+
+        return $this->encryptor->isValidHash((string)$user->getPassword(), $currentHash);
     }
 }

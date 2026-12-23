@@ -20,10 +20,12 @@ class ValidatePassword
 {
     /**
      * @param PasswordPolicyFactory $passwordPolicyFactory
-     * @param RuleInterface[] $rules
+     * @param RuleInterface[] $defaultRules The built-in rules, set in the module's global di.xml.
+     * @param RuleInterface[] $rules Additional rules. An item with the key of a built-in rule replaces that rule.
      */
     public function __construct(
         private PasswordPolicyFactory $passwordPolicyFactory,
+        private array $defaultRules = [],
         private array $rules = []
     ) {
     }
@@ -39,7 +41,7 @@ class ValidatePassword
         DataObject $result
     ): DataObject {
         $result->addRule(
-            $this->passwordPolicyFactory->create(['rules' => $this->rules])
+            $this->passwordPolicyFactory->create(['rules' => array_merge($this->defaultRules, $this->rules)])
         );
 
         return $result;

@@ -8,7 +8,7 @@
 
     <type name="Vendic\AdminPasswordPolicy\Plugin\ValidatePassword">
         <arguments>
-            <argument name="rules" xsi:type="array">
+            <argument name="defaultRules" xsi:type="array">
                 <item name="does_not_contain" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotContain</item>
                 <item name="does_not_have_first_name" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotHaveFirstName</item>
                 <item name="does_not_have_last_name" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotHaveLastName</item>

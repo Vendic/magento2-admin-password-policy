@@ -14,11 +14,11 @@ class HasLowercase implements RuleInterface
 
     public function validate(User $user): ?Phrase
     {
-        $password = $user->getPassword();
+        $password = (string)$user->getPassword();
         if (preg_match('/[a-z]/', $password)) {
             return null;
         }
 
-        return __('Password should contain at least one uppercase letter.');
+        return __('Password should contain at least one lowercase letter.');
     }
 }

@@ -13,7 +13,7 @@ class HasSpecialCharacter implements RuleInterface
 
     public function validate(User $user): ?Phrase
     {
-        $password = $user->getPassword();
+        $password = (string)$user->getPassword();
         if (preg_match('/^[A-Za-z0-9]+$/', $password)) {
             return __('Password should contain at least one special character.');
         }

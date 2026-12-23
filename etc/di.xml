@@ -1,14 +1,14 @@
 <?xml version="1.0"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
-    <type name="Magento\User\Model\ResourceModel\User">
+    <type name="Magento\User\Model\UserValidationRules">
         <plugin name="vendic_validate_user_password"
                 type="Vendic\AdminPasswordPolicy\Plugin\ValidatePassword"/>
     </type>
 
     <type name="Vendic\AdminPasswordPolicy\Plugin\ValidatePassword">
         <arguments>
-            <argument name="rules" xsi:type="array">
+            <argument name="defaultRules" xsi:type="array">
                 <item name="does_not_contain" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotContain</item>
                 <item name="does_not_have_first_name" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotHaveFirstName</item>
                 <item name="does_not_have_last_name" xsi:type="object">Vendic\AdminPasswordPolicy\Rules\DoesNotHaveLastName</item>

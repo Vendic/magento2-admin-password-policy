@@ -7,6 +7,11 @@ namespace Vendic\AdminPasswordPolicy\Exception;
 
 use Magento\Framework\Validator\Exception;
 
+/**
+ * @deprecated No longer thrown: a password that breaks the policy now fails Magento's own validation, which throws
+ *     the parent class with one message per broken rule.
+ * @see \Magento\Framework\Validator\Exception
+ */
 class InvalidPasswordException extends Exception
 {
 }

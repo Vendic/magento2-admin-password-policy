@@ -14,7 +14,7 @@ class HasUppercase implements RuleInterface
 
     public function validate(User $user): ?Phrase
     {
-        $password = $user->getPassword();
+        $password = (string)$user->getPassword();
         if (preg_match('/[A-Z]/', $password)) {
             return null;
         }

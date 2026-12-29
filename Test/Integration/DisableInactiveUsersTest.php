@@ -35,6 +35,7 @@ use Vendic\AdminPasswordPolicy\Model\Config;
 class DisableInactiveUsersTest extends TestCase
 {
     private const LONG_AGO = '2023-01-01 00:00:00';
+    private const VALID_PASSWORD = 'Letmein1234!';
 
     private const CONFIG_PATHS = [
         'enabled' => Config::XML_PATH_INACTIVE_USERS_ENABLED,
@@ -237,7 +238,7 @@ class DisableInactiveUsersTest extends TestCase
         $userId = $this->createUser(self::LONG_AGO, 'token_user');
         $this->assignRole($userId, BootstrapConfig::ADMIN_ROLE_ID);
         $token = $this->objectManager->get(AdminTokenServiceInterface::class)
-            ->createAdminAccessToken('token_user', 'Letmein123!');
+            ->createAdminAccessToken('token_user', self::VALID_PASSWORD);
         // The login sets a recent logdate.
         $this->getConnection()->update(
             $this->getUserTable(),
@@ -523,7 +524,7 @@ class DisableInactiveUsersTest extends TestCase
             'firstname' => 'John',
             'lastname' => 'Doe',
             'email' => $username . '@example.com',
-            'password' => 'Letmein123!',
+            'password' => self::VALID_PASSWORD,
             'is_active' => (int)$isActive,
         ]);
         $this->objectManager->get(UserResource::class)->save($user);

@@ -36,7 +36,7 @@ use Vendic\AdminPasswordPolicy\Test\Integration\Fixture\GlobalExtensionRule;
  */
 class ValidatePasswordTest extends TestCase
 {
-    private const VALID_PASSWORD = 'Letmein123!';
+    private const VALID_PASSWORD = 'Letmein1234!';
     private const UPPERCASE_MESSAGE = 'Password should contain at least one uppercase letter.';
     private const LOWERCASE_MESSAGE = 'Password should contain at least one lowercase letter.';
 
@@ -92,7 +92,7 @@ class ValidatePasswordTest extends TestCase
             ['user' => ['password' => 'letmein'], 'exception' => true],
             ['user' => ['password' => 'LETMEIN'], 'exception' => true],
             ['user' => ['password' => 'Letmein'], 'exception' => true],
-            ['user' => ['password' => 'Letmein123'], 'exception' => true],
+            ['user' => ['password' => 'Letmein1234a'], 'exception' => true],
             ['user' => ['password' => 'Letmein123!john'], 'exception' => true],
             ['user' => ['password' => 'Letmein123!doe'], 'exception' => true],
             ['user' => ['password' => 'Letmein123!someuser'], 'exception' => true],
@@ -136,8 +136,8 @@ class ValidatePasswordTest extends TestCase
     public static function singleRuleProvider(): array
     {
         return [
-            'no uppercase letter' => ['letmein123!', self::UPPERCASE_MESSAGE],
-            'no lowercase letter' => ['LETMEIN123!', self::LOWERCASE_MESSAGE],
+            'no uppercase letter' => ['letmein1234!', self::UPPERCASE_MESSAGE],
+            'no lowercase letter' => ['LETMEIN1234!', self::LOWERCASE_MESSAGE],
         ];
     }
 
@@ -178,13 +178,13 @@ class ValidatePasswordTest extends TestCase
         $userId = $this->createUser();
 
         $user = $this->loadUser($userId);
-        $user->setPassword('Another456?');
+        $user->setPassword('Another4567?');
         $this->userResource->save($user);
-        $this->assertTrue($this->passwordMatches($userId, 'Another456?'));
+        $this->assertTrue($this->passwordMatches($userId, 'Another4567?'));
 
         // Last: a failed save leaves the test's database transaction unusable.
         $user = $this->loadUser($userId);
-        $user->setPassword('LETMEIN123');
+        $user->setPassword('LETMEIN1234A');
         try {
             $this->userResource->save($user);
             $this->fail('A password change that breaks the policy should be rejected.');
@@ -205,14 +205,14 @@ class ValidatePasswordTest extends TestCase
     public function testLoginRehashOfTheCurrentPasswordIsNotValidated(): void
     {
         $userId = $this->createUser();
-        $this->setLegacyPassword($userId, 'letmein123');
+        $this->setLegacyPassword($userId, 'letmein1234a');
 
         $user = $this->loadUser($userId);
-        $user->setPassword('letmein123')
+        $user->setPassword('letmein1234a')
             ->setData('force_new_password', true);
         $this->userResource->save($user);
 
-        $this->assertTrue($this->passwordMatches($userId, 'letmein123'));
+        $this->assertTrue($this->passwordMatches($userId, 'letmein1234a'));
     }
 
     /**
@@ -221,10 +221,10 @@ class ValidatePasswordTest extends TestCase
     public function testNewPasswordWithTheRehashFlagIsValidated(): void
     {
         $userId = $this->createUser();
-        $this->setLegacyPassword($userId, 'letmein123');
+        $this->setLegacyPassword($userId, 'letmein1234a');
 
         $user = $this->loadUser($userId);
-        $user->setPassword('letmein456')
+        $user->setPassword('letmein4567a')
             ->setData('force_new_password', true);
 
         $errors = $this->getSaveErrors($user);
@@ -240,7 +240,7 @@ class ValidatePasswordTest extends TestCase
     {
         $userId = $this->createUser();
         $user = $this->loadUser($userId);
-        $user->setPassword('Another456?');
+        $user->setPassword('Another4567?');
         $this->userResource->save($user);
 
         $this->userResource->load($user, $userId);
@@ -249,7 +249,7 @@ class ValidatePasswordTest extends TestCase
         $this->userResource->save($user);
 
         $this->assertSame('Jane', $this->loadUser($userId)->getFirstname());
-        $this->assertTrue($this->passwordMatches($userId, 'Another456?'));
+        $this->assertTrue($this->passwordMatches($userId, 'Another4567?'));
     }
 
     /**
@@ -269,7 +269,7 @@ class ValidatePasswordTest extends TestCase
 
         $this->assertSame(
             [self::UPPERCASE_MESSAGE, $extensionMessage],
-            $this->getPluginMessages($plugin, 'letmein123!')
+            $this->getPluginMessages($plugin, 'letmein1234!')
         );
     }
 
@@ -289,11 +289,11 @@ class ValidatePasswordTest extends TestCase
             null
         );
 
-        $this->assertSame([GlobalExtensionRule::MESSAGE], $this->getPluginMessages($plugin, 'letmein123!'));
+        $this->assertSame([GlobalExtensionRule::MESSAGE], $this->getPluginMessages($plugin, 'letmein1234!'));
         // The other built-in rules still apply.
         $this->assertSame(
             [self::LOWERCASE_MESSAGE, GlobalExtensionRule::MESSAGE],
-            $this->getPluginMessages($plugin, 'LETMEIN123!')
+            $this->getPluginMessages($plugin, 'LETMEIN1234!')
         );
     }
 
@@ -305,7 +305,7 @@ class ValidatePasswordTest extends TestCase
                 'firstname' => $name,
                 'lastname' => $name,
                 'email' => $name === 'Al' ? 'someone@example.com' : $name,
-                'password' => 'Always123!',
+                'password' => 'Always1234!?',
             ]]);
 
             $this->assertSame([], $this->getPolicyMessages($user), sprintf('Name "%s"', (string)$name));
